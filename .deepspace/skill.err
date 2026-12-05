@@ -1,0 +1,18 @@
+skills add exited with code 1
+--- skills output ---
+|
+•   github_copilot_vscode_agent  Agent detected — installing non-interactively
+[?25l|
+o  Source: https://github.com/deepdotspace/deepspace-skill.git
+[?25h[?25l|
+|
+x  Failed to clone repository
+|
+|  [SKILLS_GIT_CLONE_FAILED] Failed to clone https://github.com/deepdotspace/deepspace-skill.git: Configuring core.fsmonitor is not permitted without enabling allowUnsafeFsMonitor
+|
+|  Tip: use the --yes (-y) and --global (-g) flags to install without prompts.
+|
+—  Installation failed
+
+x  Canceled
+[?25h

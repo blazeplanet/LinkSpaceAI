@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "linkspace-ai",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "deepspace",
+        "dev",
+        "start",
+        "--port",
+        "5173"
+      ],
+      "port": 5173
+    }
+  ]
+}

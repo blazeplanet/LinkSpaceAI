@@ -1,0 +1,8 @@
+{
+  "name": "LinkSpace AI",
+  "description": "Your Digital World, Intelligently Organized — AI-powered bookmark organizer with automatic categorization, summaries, nested folders, semantic search, link health checking, and browser import/export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
