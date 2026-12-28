@@ -13,6 +13,7 @@ import type {
   Bookmark,
   DuplicateGroup,
   FolderNode,
+  OrganizationProposal,
   SmartRecommendation,
 } from '../types/bookmark';
 
@@ -20,6 +21,7 @@ interface DiscoveryViewProps {
   bookmarks: Bookmark[];
   folders: FolderNode[];
   recommendations: SmartRecommendation[];
+  organizationProposals: OrganizationProposal[];
   geminiConfigured: boolean;
   onRefresh: () => Promise<void>;
 }
@@ -28,12 +30,15 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
   bookmarks,
   folders,
   recommendations,
+  organizationProposals,
   geminiConfigured,
   onRefresh,
 }) => {
   const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
   const [selectedPrimaryByGroup, setSelectedPrimaryByGroup] = useState<Record<string, string>>({});
   const [scanningAi, setScanningAi] = useState(false);
+  const [organizing, setOrganizing] = useState(false);
+  const [organizeWarning, setOrganizeWarning] = useState<string | null>(null);
   const [mergingGroup, setMergingGroup] = useState<string | null>(null);
   const [sourceFolderId, setSourceFolderId] = useState('');
   const [targetFolderId, setTargetFolderId] = useState('');
@@ -70,6 +75,38 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
       setError(err instanceof Error ? err.message : 'Unable to generate recommendations.');
     } finally {
       setScanningAi(false);
+    }
+  };
+
+  const handleOrganizeScan = async () => {
+    setError(null);
+    setFeedback(null);
+    setOrganizeWarning(null);
+    setOrganizing(true);
+    try {
+      const result = await api.organizeLibrary();
+      await onRefresh();
+      const pendingCount = result.proposals.filter((item) => item.status === 'pending').length;
+      setOrganizeWarning(pendingCount > 0 ? result.warning : null);
+      setFeedback(
+        pendingCount > 0
+          ? 'Organization suggestions are ready. Approve a bookmark only if the category, tags, folder, and summary look right.'
+          : 'No bookmark organization changes were needed right now.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to organize bookmarks.');
+    } finally {
+      setOrganizing(false);
+    }
+  };
+
+  const handleOrganizationDecision = async (id: string, decision: 'approve' | 'dismiss') => {
+    setError(null);
+    try {
+      await api.decideOrganization(id, decision);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed.');
     }
   };
 
@@ -123,6 +160,9 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
 
   const bookmarkMap = new Map(bookmarks.map((b) => [b.id, b]));
   const pending = recommendations.filter((r) => r.status === 'pending');
+  const pendingOrganization = organizationProposals.filter((item) => item.status === 'pending');
+  const folderName = (folderId: string | null) =>
+    folderId ? folders.find((folder) => folder.id === folderId)?.name || 'Unknown folder' : 'No folder';
 
   return (
     <div className="space-y-8">
@@ -138,6 +178,121 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
           {feedback}
         </div>
       )}
+
+      {/* Bookmark organization */}
+      <section className="p-6 rounded-xl bg-white dark:bg-[#101933] border border-slate-200 dark:border-[#1E2B4D]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-[#1E2B4D]">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#00D9FF]" />
+              Organize Saved Bookmarks
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Review suggested categories, tags, folders, and summaries. Nothing changes until you approve a bookmark.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleOrganizeScan}
+            disabled={organizing}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#1769FF] text-white hover:bg-[#1458d6] disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            {organizing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {organizing ? 'Organizing Library...' : 'Review Organization Suggestions'}
+          </button>
+        </div>
+
+        {(organizeWarning || !geminiConfigured) && (
+          <p className="mt-4 text-xs text-amber-600 dark:text-amber-400">
+            {organizeWarning ||
+              'Gemini is not configured, so LinkSpace will use local organization rules. Add GEMINI_API_KEY on the server for richer AI suggestions.'}
+          </p>
+        )}
+
+        {pendingOrganization.length === 0 ? (
+          <p className="mt-4 text-sm text-slate-500 dark:text-slate-400">
+            No pending bookmark organization suggestions. Run a scan to review uncategorized, untagged, or unsummarized bookmarks.
+          </p>
+        ) : (
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {pendingOrganization.map((proposal) => (
+              <div
+                key={proposal.id}
+                className="p-4 rounded-xl bg-slate-50 dark:bg-[#090F20] border border-slate-200 dark:border-[#1E2B4D] flex flex-col justify-between gap-4"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {proposal.title}
+                    </h3>
+                    <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400">
+                      {proposal.source === 'ai' ? 'AI' : 'Local rules'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                    {proposal.reason}
+                  </p>
+                  <dl className="mt-3 space-y-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <div>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">Category: </span>
+                      {proposal.currentCategory || 'Uncategorized'}
+                      {proposal.currentSubcategory ? ` / ${proposal.currentSubcategory}` : ''}
+                      {proposal.currentCategory === proposal.suggestedCategory &&
+                      proposal.currentSubcategory === proposal.suggestedSubcategory
+                        ? ' (unchanged)'
+                        : ` → ${proposal.suggestedCategory}${proposal.suggestedSubcategory ? ` / ${proposal.suggestedSubcategory}` : ''}`}
+                    </div>
+                    <div>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">Folder: </span>
+                      {folderName(proposal.currentFolderId)}
+                      {' → '}
+                      {proposal.suggestedFolderId
+                        ? folderName(proposal.suggestedFolderId)
+                        : proposal.suggestedNewFolderName || 'Keep current folder'}
+                    </div>
+                    <div>
+                      <span className="font-medium text-slate-700 dark:text-slate-200">Tags: </span>
+                      {proposal.suggestedTags.length > 0
+                        ? proposal.suggestedTags.map((tag) => `#${tag}`).join(' ')
+                        : 'None'}
+                    </div>
+                    {proposal.suggestedSummary && (
+                      <div>
+                        <span className="font-medium text-slate-700 dark:text-slate-200">Summary: </span>
+                        {proposal.suggestedSummary}
+                      </div>
+                    )}
+                  </dl>
+                </div>
+
+                <div className="flex items-center gap-2 pt-3 border-t border-slate-200 dark:border-[#1E2B4D]">
+                  <button
+                    type="button"
+                    onClick={() => handleOrganizationDecision(proposal.id, 'approve')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-[#1769FF] text-white hover:bg-[#1458d6]"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Approve Changes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOrganizationDecision(proposal.id, 'dismiss')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Smart Folder Recommendations */}
       <section className="p-6 rounded-xl bg-white dark:bg-[#101933] border border-slate-200 dark:border-[#1E2B4D]">
@@ -169,7 +324,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
 
         {!geminiConfigured && (
           <p className="mt-4 text-xs text-amber-600 dark:text-amber-400">
-            Configure GEMINI_API_KEY in Settings &gt; Secrets to run new AI scans. Existing suggestions remain reviewable below.
+            Folder reorganization scans need GEMINI_API_KEY on the server. Bookmark organization above still works with local rules.
           </p>
         )}
 

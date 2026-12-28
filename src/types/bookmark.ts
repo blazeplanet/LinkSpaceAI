@@ -52,10 +52,33 @@ export interface UserSettings {
   linkCheckTimeoutMs: number;
 }
 
+export type OrganizationSource = 'ai' | 'fallback';
+
+export interface OrganizationProposal {
+  id: string;
+  bookmarkId: string;
+  title: string;
+  reason: string;
+  currentCategory: string;
+  currentSubcategory: string;
+  currentFolderId: string | null;
+  currentTags: string[];
+  suggestedCategory: string;
+  suggestedSubcategory: string;
+  suggestedFolderId: string | null;
+  suggestedNewFolderName: string | null;
+  suggestedTags: string[];
+  suggestedSummary: string;
+  source: OrganizationSource;
+  status: 'pending' | 'approved' | 'dismissed';
+  createdAt: string;
+}
+
 export interface LinkSpaceDatabase {
   bookmarks: Bookmark[];
   folders: FolderNode[];
   recommendations: SmartRecommendation[];
+  organizationProposals: OrganizationProposal[];
   settings: UserSettings;
   activity: ActivityItem[];
 }

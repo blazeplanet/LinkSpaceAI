@@ -39,6 +39,7 @@ import { SettingsView } from './components/SettingsView';
 import type {
   Bookmark,
   FolderNode,
+  OrganizationProposal,
   SmartRecommendation,
   UserSettings,
 } from './types/bookmark';
@@ -60,6 +61,7 @@ export function App() {
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [folders, setFolders] = useState<FolderNode[]>([]);
   const [recommendations, setRecommendations] = useState<SmartRecommendation[]>([]);
+  const [organizationProposals, setOrganizationProposals] = useState<OrganizationProposal[]>([]);
   const [activity, setActivity] = useState<ActivityItem[]>([]);
   const [duplicatesCount, setDuplicatesCount] = useState(0);
   const [geminiConfigured, setGeminiConfigured] = useState(false);
@@ -104,6 +106,7 @@ export function App() {
       setBookmarks(data.bookmarks);
       setFolders(data.folders);
       setRecommendations(data.recommendations);
+      setOrganizationProposals(data.organizationProposals || []);
       setActivity(data.activity);
       setDuplicatesCount(data.duplicatesCount);
       setGeminiConfigured(data.geminiConfigured);
@@ -416,7 +419,10 @@ export function App() {
       id: 'discovery',
       label: 'AI Discovery',
       icon: <Sparkles className="w-4 h-4" />,
-      count: recommendations.filter((r) => r.status === 'pending').length + duplicatesCount,
+      count:
+        recommendations.filter((r) => r.status === 'pending').length +
+        organizationProposals.filter((p) => p.status === 'pending').length +
+        duplicatesCount,
     },
     { id: 'import-export', label: 'Import & Backup', icon: <Upload className="w-4 h-4" /> },
     { id: 'api-status', label: 'Service Status', icon: <Server className="w-4 h-4" /> },
@@ -672,6 +678,7 @@ export function App() {
               bookmarks={bookmarks}
               folders={folders}
               recommendations={recommendations}
+              organizationProposals={organizationProposals}
               activity={activity}
               duplicatesCount={duplicatesCount}
               checkingLinks={checkingLinks}
@@ -689,6 +696,7 @@ export function App() {
               bookmarks={bookmarks}
               folders={folders}
               recommendations={recommendations}
+              organizationProposals={organizationProposals}
               geminiConfigured={geminiConfigured}
               onRefresh={refreshWorkspace}
             />

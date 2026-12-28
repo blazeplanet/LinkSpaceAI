@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertCircle, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { FolderNode } from '../types/bookmark';
@@ -34,11 +34,21 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [duplicateInfo, setDuplicateInfo] = useState<string | null>(null);
+  const [suggestionSource, setSuggestionSource] = useState<'ai' | 'fallback' | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleAnalyze = async () => {
     setError(null);
     setWarning(null);
     setDuplicateInfo(null);
+    setSuggestionSource(null);
 
     const trimmed = url.trim();
     if (!trimmed) {
@@ -67,6 +77,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = ({
       }
 
       if (preview.aiSuggestion) {
+        setSuggestionSource(preview.aiSuggestion.source || 'ai');
         setCategory(preview.aiSuggestion.category || '');
         setSubcategory(preview.aiSuggestion.subcategory || '');
         setAiSummary(preview.aiSuggestion.aiSummary || '');
@@ -206,6 +217,14 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = ({
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{warning}</span>
             </div>
+          )}
+
+          {suggestionSource && (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {suggestionSource === 'ai'
+                ? 'AI suggested the category, tags, folder, and summary below. Edit anything before saving.'
+                : 'Local organization rules suggested the details below because AI was unavailable. Edit anything before saving.'}
+            </p>
           )}
 
           {duplicateInfo && (
