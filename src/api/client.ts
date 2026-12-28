@@ -144,7 +144,12 @@ export const api = {
     }),
 
   semanticSearch: (query: string) =>
-    requestJson<{ bookmarkIds: string[]; explanation: string }>('/api/ai/search', {
+    requestJson<{
+      bookmarkIds: string[];
+      explanation: string;
+      source?: 'embeddings' | 'ai' | 'local';
+      warning?: string | null;
+    }>('/api/ai/search', {
       method: 'POST',
       body: JSON.stringify({ query }),
     }),

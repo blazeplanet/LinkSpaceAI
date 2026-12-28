@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, Loader2, Sparkles, X } from 'lucide-react';
 import { api } from '../api/client';
 import type { FolderNode } from '../types/bookmark';
+import { nestedFolderOptionLabel } from '../lib/folderPath';
 
 interface AddBookmarkModalProps {
   folders: FolderNode[];
@@ -260,7 +261,7 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = ({
                 <option value="">Uncategorized (No folder)</option>
                 {folders.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.name}
+                    {nestedFolderOptionLabel(folders, f)}
                   </option>
                 ))}
               </select>
@@ -279,6 +280,9 @@ export const AddBookmarkModal: React.FC<AddBookmarkModalProps> = ({
                 onChange={(e) => setNewFolderName(e.target.value)}
                 className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-[#090F20] border border-slate-200 dark:border-[#1E2B4D] text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#1769FF]"
               />
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                New folders are nested under the main category, then the subcategory, so related bookmarks stay grouped.
+              </p>
             </div>
           )}
 

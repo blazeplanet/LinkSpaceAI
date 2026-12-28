@@ -1,4 +1,5 @@
 import type { Bookmark, FolderNode } from '../types/bookmark.js';
+import { findCategoryRootFolder, findNestedSubcategoryFolder } from './folders.js';
 
 export type OrganizationSource = 'ai' | 'fallback';
 
@@ -103,7 +104,7 @@ const TOPIC_RULES: TopicRule[] = [
     category: 'Technology',
     subcategory: 'Networking',
     tags: ['networking', 'infrastructure'],
-    keywords: ['cloudflare', 'dns', 'cdn', 'network', 'tcp', 'http'],
+    keywords: ['cloudflare', 'dns', 'cdn', 'network', 'tcp'],
   },
   {
     category: 'Technology',
@@ -233,23 +234,24 @@ export function matchExistingFolder(
   category: string,
   subcategory: string
 ): FolderNode | null {
+  const nested = findNestedSubcategoryFolder(folders, category, subcategory);
+  if (nested) return nested;
+
   const sub = subcategory.trim().toLowerCase();
   const cat = category.trim().toLowerCase();
   if (sub) {
     const bySubName = folders.find((folder) => folder.name.toLowerCase() === sub);
     if (bySubName) return bySubName;
+    // Keep the subcategory specific: do not file it into the broader category folder.
+    return null;
   }
   if (cat) {
+    const categoryRoot = findCategoryRootFolder(folders, category);
+    if (categoryRoot) return categoryRoot;
     const byCatName = folders.find(
       (folder) => folder.name.toLowerCase() === cat && folder.parentId === null
     );
     if (byCatName) return byCatName;
-    const byCategory = folders.find(
-      (folder) => (folder.category || '').toLowerCase() === cat && folder.parentId !== null
-    );
-    if (byCategory && sub && byCategory.name.toLowerCase().includes(sub)) {
-      return byCategory;
-    }
     const byCategoryRoot = folders.find(
       (folder) => (folder.category || '').toLowerCase() === cat && folder.parentId === null
     );

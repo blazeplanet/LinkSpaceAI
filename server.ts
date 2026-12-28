@@ -46,14 +46,16 @@ import {
   generateFolderRecommendationsWithAI,
   isGeminiConfigured,
   organizeBookmark,
-  semanticSearchWithAI,
+  runSemanticSearch,
   summarizeBookmarkWithAI,
 } from './src/server/ai.js';
+import { ensureNestedCategoryFolders } from './src/server/folders.js';
 import {
   bookmarkNeedsOrganization,
   buildOrganizationProposal,
   uniqueTags,
 } from './src/server/organize.js';
+import { generateLocalFolderRecommendations } from './src/server/recommendations.js';
 import type {
   Bookmark,
   FolderNode,
@@ -329,22 +331,13 @@ export async function createApp() {
     let folderId = body.folderId ?? null;
 
     if (body.newFolderName && body.newFolderName.trim()) {
-      const existing = db.folders.find(
-        (f) => f.name.toLowerCase() === body.newFolderName!.trim().toLowerCase()
+      const nested = ensureNestedCategoryFolders(
+        db.folders,
+        body.category?.trim() || '',
+        body.subcategory?.trim() || '',
+        body.newFolderName.trim()
       );
-      if (existing) {
-        folderId = existing.id;
-      } else {
-        const newFolder: FolderNode = {
-          id: `fld-${crypto.randomUUID().slice(0, 8)}`,
-          name: body.newFolderName.trim(),
-          parentId: null,
-          category: body.category?.trim() || 'General',
-          createdAt: new Date().toISOString(),
-        };
-        db.folders.push(newFolder);
-        folderId = newFolder.id;
-      }
+      folderId = nested.folderId;
     }
 
     const now = new Date().toISOString();
@@ -521,60 +514,54 @@ export async function createApp() {
     }
   });
 
-  // AI semantic search
+  // AI semantic search with embeddings when available, plus a local fallback
   app.post('/api/ai/search', async (req, res) => {
     const { query } = req.body as { query?: string };
     if (!query || !query.trim()) {
       return res.status(400).json({ error: 'Search query is required.' });
     }
     const db = await getDb(requireUser(req as AuthedRequest).id);
-    if (!isGeminiConfigured()) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Using local keyword search instead.',
-      });
-    }
-
-    try {
-      const result = await semanticSearchWithAI(query.trim(), db.bookmarks);
-      res.json(result);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Semantic search failed.',
-      });
-    }
+    const result = await runSemanticSearch(query.trim(), db.bookmarks);
+    res.json(result);
   });
 
-  // Generate fresh AI smart folder recommendations
+  // Generate fresh smart folder recommendations
   app.post('/api/ai/recommendations', async (req, res) => {
     const db = await getDb(requireUser(req as AuthedRequest).id);
-    if (!isGeminiConfigured()) {
-      return res.status(503).json({
-        error: 'Gemini API key is not configured. Local organization suggestions are still available.',
-      });
+    let generated: Awaited<ReturnType<typeof generateFolderRecommendationsWithAI>> = [];
+    let usedFallback = !isGeminiConfigured();
+
+    if (isGeminiConfigured()) {
+      try {
+        generated = await generateFolderRecommendationsWithAI(db.bookmarks, db.folders);
+      } catch {
+        usedFallback = true;
+      }
     }
 
-    try {
-      const generated = await generateFolderRecommendationsWithAI(db.bookmarks, db.folders);
-      const now = new Date().toISOString();
-      const newRecs = generated.map((g) => ({
-        id: `rec-${crypto.randomUUID().slice(0, 8)}`,
-        ...g,
-        status: 'pending' as const,
-        createdAt: now,
-      }));
-      // Keep approved/dismissed history + replace pending
-      db.recommendations = [
-        ...newRecs,
-        ...db.recommendations.filter((r) => r.status !== 'pending'),
-      ].slice(0, 20);
-      addActivity(db, 'AI Discovery scan', `Generated ${newRecs.length} organization recommendations`);
-      await saveDb(requireUser(req as AuthedRequest).id, db);
-      res.json(db.recommendations);
-    } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to generate recommendations.',
-      });
+    if (usedFallback || generated.length === 0) {
+      generated = generateLocalFolderRecommendations(db.bookmarks, db.folders);
+      usedFallback = true;
     }
+
+    const now = new Date().toISOString();
+    const newRecs = generated.map((g) => ({
+      id: `rec-${crypto.randomUUID().slice(0, 8)}`,
+      ...g,
+      status: 'pending' as const,
+      createdAt: now,
+    }));
+    db.recommendations = [
+      ...newRecs,
+      ...db.recommendations.filter((r) => r.status !== 'pending'),
+    ].slice(0, 20);
+    addActivity(
+      db,
+      usedFallback ? 'Local organization scan' : 'AI Discovery scan',
+      `Generated ${newRecs.length} organization recommendations`
+    );
+    await saveDb(requireUser(req as AuthedRequest).id, db);
+    res.json(db.recommendations);
   });
 
   // Approve or dismiss recommendation
@@ -592,23 +579,17 @@ export async function createApp() {
 
     if (decision === 'approve') {
       let targetFolderId = rec.targetFolderId;
-      if (!targetFolderId && rec.suggestedFolderName) {
-        const existing = db.folders.find(
-          (f) => f.name.toLowerCase() === rec.suggestedFolderName.toLowerCase()
+      if (targetFolderId && !db.folders.some((folder) => folder.id === targetFolderId)) {
+        targetFolderId = null;
+      }
+      if (!targetFolderId && (rec.suggestedFolderName || rec.suggestedCategory)) {
+        const nested = ensureNestedCategoryFolders(
+          db.folders,
+          rec.suggestedCategory || '',
+          rec.suggestedSubcategory || '',
+          rec.suggestedFolderName
         );
-        if (existing) {
-          targetFolderId = existing.id;
-        } else {
-          const created: FolderNode = {
-            id: `fld-${crypto.randomUUID().slice(0, 8)}`,
-            name: rec.suggestedFolderName,
-            parentId: null,
-            category: rec.suggestedCategory || 'General',
-            createdAt: new Date().toISOString(),
-          };
-          db.folders.push(created);
-          targetFolderId = created.id;
-        }
+        targetFolderId = nested.folderId;
       }
 
       const idSet = new Set(rec.bookmarkIds);
@@ -711,23 +692,17 @@ export async function createApp() {
     }
 
     let folderId = proposal.suggestedFolderId;
-    if (!folderId && proposal.suggestedNewFolderName) {
-      const existing = db.folders.find(
-        (folder) => folder.name.toLowerCase() === proposal.suggestedNewFolderName!.toLowerCase()
+    if (folderId && !db.folders.some((folder) => folder.id === folderId)) {
+      folderId = null;
+    }
+    if (!folderId && (proposal.suggestedNewFolderName || proposal.suggestedCategory)) {
+      const nested = ensureNestedCategoryFolders(
+        db.folders,
+        proposal.suggestedCategory || '',
+        proposal.suggestedSubcategory || '',
+        proposal.suggestedNewFolderName
       );
-      if (existing) {
-        folderId = existing.id;
-      } else {
-        const created: FolderNode = {
-          id: `fld-${crypto.randomUUID().slice(0, 8)}`,
-          name: proposal.suggestedNewFolderName,
-          parentId: null,
-          category: proposal.suggestedCategory || 'General',
-          createdAt: new Date().toISOString(),
-        };
-        db.folders.push(created);
-        folderId = created.id;
-      }
+      folderId = nested.folderId;
     }
 
     bookmark.category = proposal.suggestedCategory || bookmark.category;

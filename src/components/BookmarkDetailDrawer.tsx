@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { Bookmark, FolderNode } from '../types/bookmark';
+import { nestedFolderOptionLabel } from '../lib/folderPath';
 
 interface BookmarkDetailDrawerProps {
   bookmark: Bookmark;
@@ -314,7 +315,7 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
                 <option value="">Uncategorized</option>
                 {folders.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.name}
+                    {nestedFolderOptionLabel(folders, f)}
                   </option>
                 ))}
               </select>

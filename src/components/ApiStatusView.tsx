@@ -70,7 +70,7 @@ export const ApiStatusView: React.FC = () => {
             </div>
 
             <div className="py-3 flex items-center justify-between">
-              <span className="text-slate-600 dark:text-slate-300">Gemini AI Categorization &amp; Search</span>
+              <span className="text-slate-600 dark:text-slate-300">Gemini AI Categorization &amp; Embedding Search</span>
               {health.geminiConfigured ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="w-4 h-4" />
