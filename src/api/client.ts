@@ -13,6 +13,7 @@ import type {
 export interface WorkspaceResponse extends LinkSpaceDatabase {
   duplicatesCount: number;
   geminiConfigured: boolean;
+  claimedLegacyLibrary?: boolean;
 }
 
 export interface PreviewBookmarkResponse {
@@ -37,9 +38,18 @@ export interface PreviewBookmarkResponse {
   aiWarning: string | null;
 }
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: string;
+  claimedLegacyLibrary: boolean;
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers || {}),
@@ -53,6 +63,29 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getMe: () => requestJson<{ user: AuthUser }>('/api/auth/me'),
+
+  signUp: (payload: { name: string; email: string; password: string }) =>
+    requestJson<{
+      user: AuthUser;
+      claimedLegacyLibrary: boolean;
+      claimedBookmarkCount: number;
+    }>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  signIn: (payload: { email: string; password: string }) =>
+    requestJson<{ user: AuthUser }>('/api/auth/signin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  signOut: () =>
+    requestJson<{ ok: boolean }>('/api/auth/signout', {
+      method: 'POST',
+    }),
+
   getWorkspace: () => requestJson<WorkspaceResponse>('/api/workspace'),
 
   getHealth: () =>
@@ -60,6 +93,7 @@ export const api = {
       ok: boolean;
       service: string;
       geminiConfigured: boolean;
+      signedIn: boolean;
       bookmarkCount: number;
       folderCount: number;
       timestamp: string;

@@ -9,9 +9,33 @@ import {
   findDuplicateGroups,
   getDb,
   parseNetscapeBookmarkHtml,
+  prepareLibraryForNewUser,
   reconcileRecommendations,
   saveDb,
 } from './src/server/store.js';
+import {
+  clearSessionCookie,
+  clientKey,
+  consumeAuthAttempt,
+  countUsers,
+  createSession,
+  createUser,
+  destroySession,
+  findUserByEmail,
+  getSessionTokenFromRequest,
+  getUserFromRequest,
+  isSameOriginRequest,
+  markLegacyLibraryClaimed,
+  normalizeEmail,
+  requireAuth,
+  requireUser,
+  setSessionCookie,
+  validateEmail,
+  validateName,
+  validatePassword,
+  verifyPassword,
+  type AuthedRequest,
+} from './src/server/auth.js';
 import {
   normalizeUrl,
   safeCheckLinkStatus,
@@ -76,34 +100,133 @@ const BOOKMARK_PATCH_FIELDS = [
   'notes',
 ] as const;
 
-async function createApp() {
+export async function createApp() {
   const app = express();
   app.use(express.json({ limit: '5mb' }));
 
+  app.use((req, res, next) => {
+    if (req.path.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
+      if (!isSameOriginRequest(req)) {
+        return res.status(403).json({ error: 'Cross-site request blocked.' });
+      }
+    }
+    next();
+  });
+
+  app.post('/api/auth/signup', async (req, res) => {
+    const { email, password, name } = req.body as {
+      email?: string;
+      password?: string;
+      name?: string;
+    };
+    if (!consumeAuthAttempt(`signup:${clientKey(req)}`)) {
+      return res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+    }
+    if (!email || !password || !name) {
+      return res.status(400).json({ error: 'Name, email, and password are required.' });
+    }
+    const normalizedEmail = normalizeEmail(email);
+    if (!validateEmail(normalizedEmail)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    const nameError = validateName(name);
+    if (nameError) return res.status(400).json({ error: nameError });
+    const passwordError = validatePassword(password);
+    if (passwordError) return res.status(400).json({ error: passwordError });
+
+    try {
+      const isFirstUser = (await countUsers()) === 0;
+      const user = await createUser({ email: normalizedEmail, password, name });
+      const library = await prepareLibraryForNewUser(user.id, isFirstUser);
+      const publicUser = library.claimedLegacy
+        ? (await markLegacyLibraryClaimed(user.id)) || user
+        : user;
+      const token = await createSession(user.id);
+      setSessionCookie(res, token);
+      return res.status(201).json({
+        user: publicUser,
+        claimedLegacyLibrary: library.claimedLegacy,
+        claimedBookmarkCount: library.claimedLegacy ? library.bookmarkCount : 0,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to create account.';
+      const status = message.includes('already exists') ? 409 : 500;
+      return res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/auth/signin', async (req, res) => {
+    const { email, password } = req.body as { email?: string; password?: string };
+    if (!consumeAuthAttempt(`signin:${clientKey(req)}`)) {
+      return res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+    }
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const user = await findUserByEmail(email);
+    const passwordOk = user ? await verifyPassword(password, user.passwordHash) : false;
+    if (!user || !passwordOk) {
+      return res.status(401).json({ error: 'Email or password is incorrect.' });
+    }
+
+    const token = await createSession(user.id);
+    setSessionCookie(res, token);
+    return res.json({
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        createdAt: user.createdAt,
+        claimedLegacyLibrary: Boolean(user.claimedLegacyLibrary),
+      },
+    });
+  });
+
+  app.post('/api/auth/signout', async (req, res) => {
+    await destroySession(getSessionTokenFromRequest(req));
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', async (req, res) => {
+    const user = await getUserFromRequest(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Please sign in to continue.' });
+    }
+    res.json({ user });
+  });
+
   // Health & service status (for /api-status route)
-  app.get('/api/health', async (_req, res) => {
-    const db = await getDb();
+  app.get('/api/health', async (req, res) => {
+    const user = await getUserFromRequest(req);
+    const db = user ? await getDb(user.id) : null;
     res.json({
       ok: true,
       service: 'LinkSpace AI',
       geminiConfigured: isGeminiConfigured(),
-      bookmarkCount: db.bookmarks.length,
-      folderCount: db.folders.length,
+      signedIn: Boolean(user),
+      bookmarkCount: db?.bookmarks.length ?? 0,
+      folderCount: db?.folders.length ?? 0,
       timestamp: new Date().toISOString(),
     });
   });
 
+  app.use('/api', requireAuth);
+
   // Load full workspace state
-  app.get('/api/workspace', async (_req, res) => {
-    const db = await getDb();
+  app.get('/api/workspace', async (req: AuthedRequest, res) => {
+    const user = requireUser(req);
+    const db = await getDb(user.id);
     if (reconcileRecommendations(db)) {
-      await saveDb(db);
+      await saveDb(user.id, db);
     }
     const duplicates = findDuplicateGroups(db.bookmarks);
     res.json({
       ...db,
       duplicatesCount: duplicates.length,
       geminiConfigured: isGeminiConfigured(),
+      claimedLegacyLibrary: user.claimedLegacyLibrary,
     });
   });
 
@@ -122,7 +245,7 @@ async function createApp() {
       });
     }
 
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     let normalized = url.trim();
     try {
       normalized = normalizeUrl(url);
@@ -202,7 +325,7 @@ async function createApp() {
       });
     }
 
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     let folderId = body.folderId ?? null;
 
     if (body.newFolderName && body.newFolderName.trim()) {
@@ -252,13 +375,13 @@ async function createApp() {
 
     db.bookmarks.unshift(bookmark);
     addActivity(db, 'Saved bookmark', bookmark.title);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.status(201).json(bookmark);
   });
 
   // Update bookmark
   app.patch('/api/bookmarks/:id', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const index = db.bookmarks.findIndex((b) => b.id === req.params.id);
     if (index === -1) {
       return res.status(404).json({ error: 'Bookmark not found.' });
@@ -298,30 +421,30 @@ async function createApp() {
     };
 
     db.bookmarks[index] = updated;
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json(updated);
   });
 
   // Track visit count
   app.post('/api/bookmarks/:id/visit', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const bm = db.bookmarks.find((b) => b.id === req.params.id);
     if (!bm) return res.status(404).json({ error: 'Bookmark not found.' });
     bm.visitCount += 1;
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ visitCount: bm.visitCount });
   });
 
   // Delete bookmark
   app.delete('/api/bookmarks/:id', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const target = db.bookmarks.find((b) => b.id === req.params.id);
     if (!target) {
       return res.status(404).json({ error: 'Bookmark not found.' });
     }
     db.bookmarks = db.bookmarks.filter((b) => b.id !== req.params.id);
     addActivity(db, 'Deleted bookmark', target.title);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true });
   });
 
@@ -337,7 +460,7 @@ async function createApp() {
       return res.status(400).json({ error: 'No bookmarks selected.' });
     }
     const idSet = new Set(bookmarkIds);
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const now = new Date().toISOString();
 
     if (action === 'delete') {
@@ -368,13 +491,13 @@ async function createApp() {
       });
     }
 
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true, bookmarks: db.bookmarks });
   });
 
   // Regenerate AI summary for a bookmark
   app.post('/api/bookmarks/:id/summarize', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const bm = db.bookmarks.find((b) => b.id === req.params.id);
     if (!bm) return res.status(404).json({ error: 'Bookmark not found.' });
 
@@ -389,7 +512,7 @@ async function createApp() {
       bm.aiSummary = summary;
       bm.updatedAt = new Date().toISOString();
       addActivity(db, 'Regenerated AI summary', bm.title);
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       res.json(bm);
     } catch (err) {
       res.status(502).json({
@@ -404,7 +527,7 @@ async function createApp() {
     if (!query || !query.trim()) {
       return res.status(400).json({ error: 'Search query is required.' });
     }
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     if (!isGeminiConfigured()) {
       return res.status(503).json({
         error: 'Gemini API key is not configured. Using local keyword search instead.',
@@ -422,8 +545,8 @@ async function createApp() {
   });
 
   // Generate fresh AI smart folder recommendations
-  app.post('/api/ai/recommendations', async (_req, res) => {
-    const db = await getDb();
+  app.post('/api/ai/recommendations', async (req, res) => {
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     if (!isGeminiConfigured()) {
       return res.status(503).json({
         error: 'Gemini API key is not configured. Local organization suggestions are still available.',
@@ -445,7 +568,7 @@ async function createApp() {
         ...db.recommendations.filter((r) => r.status !== 'pending'),
       ].slice(0, 20);
       addActivity(db, 'AI Discovery scan', `Generated ${newRecs.length} organization recommendations`);
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       res.json(db.recommendations);
     } catch (err) {
       res.status(502).json({
@@ -457,13 +580,13 @@ async function createApp() {
   // Approve or dismiss recommendation
   app.post('/api/recommendations/:id/:decision', async (req, res) => {
     const { id, decision } = req.params;
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const rec = db.recommendations.find((r) => r.id === id);
     if (!rec) return res.status(404).json({ error: 'Recommendation not found.' });
 
     if (decision === 'dismiss') {
       rec.status = 'dismissed';
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       return res.json({ ok: true, db });
     }
 
@@ -501,7 +624,7 @@ async function createApp() {
 
       rec.status = 'approved';
       addActivity(db, 'Approved AI organization', rec.title);
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       return res.json({ ok: true, db });
     }
 
@@ -509,8 +632,8 @@ async function createApp() {
   });
 
   // Review-before-apply organization scan for saved bookmarks
-  app.post('/api/ai/organize', async (_req, res) => {
-    const db = await getDb();
+  app.post('/api/ai/organize', async (req, res) => {
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const existingCategories = Array.from(
       new Set(db.bookmarks.map((b) => b.category).filter(Boolean))
     );
@@ -555,7 +678,7 @@ async function createApp() {
       'Organization scan',
       `Prepared ${proposals.length} bookmark organization suggestion${proposals.length === 1 ? '' : 's'}`
     );
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({
       proposals: db.organizationProposals,
       scannedCount: candidates.length,
@@ -566,13 +689,13 @@ async function createApp() {
 
   app.post('/api/ai/organize/:id/:decision', async (req, res) => {
     const { id, decision } = req.params;
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const proposal = db.organizationProposals.find((item) => item.id === id);
     if (!proposal) return res.status(404).json({ error: 'Organization suggestion not found.' });
 
     if (decision === 'dismiss') {
       proposal.status = 'dismissed';
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       return res.json({ ok: true, db });
     }
 
@@ -583,7 +706,7 @@ async function createApp() {
     const bookmark = db.bookmarks.find((item) => item.id === proposal.bookmarkId);
     if (!bookmark) {
       proposal.status = 'dismissed';
-      await saveDb(db);
+      await saveDb(requireUser(req as AuthedRequest).id, db);
       return res.status(404).json({ error: 'Bookmark not found.' });
     }
 
@@ -621,7 +744,7 @@ async function createApp() {
       if (related && alreadyFiled) rec.status = 'dismissed';
     });
     addActivity(db, 'Approved bookmark organization', bookmark.title);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true, db });
   });
 
@@ -635,7 +758,7 @@ async function createApp() {
     if (!name || !name.trim()) {
       return res.status(400).json({ error: 'Folder name is required.' });
     }
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const folder: FolderNode = {
       id: `fld-${crypto.randomUUID().slice(0, 8)}`,
       name: name.trim(),
@@ -645,12 +768,12 @@ async function createApp() {
     };
     db.folders.push(folder);
     addActivity(db, 'Created folder', folder.name);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.status(201).json(folder);
   });
 
   app.patch('/api/folders/:id', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const folder = db.folders.find((f) => f.id === req.params.id);
     if (!folder) return res.status(404).json({ error: 'Folder not found.' });
 
@@ -680,12 +803,12 @@ async function createApp() {
     }
     if (category !== undefined) folder.category = category;
 
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json(folder);
   });
 
   app.delete('/api/folders/:id', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const folder = db.folders.find((f) => f.id === req.params.id);
     if (!folder) return res.status(404).json({ error: 'Folder not found.' });
 
@@ -698,7 +821,7 @@ async function createApp() {
     });
     db.folders = db.folders.filter((f) => f.id !== folder.id);
     addActivity(db, 'Removed folder', `${folder.name} (bookmarks preserved)`);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true });
   });
 
@@ -711,7 +834,7 @@ async function createApp() {
     if (!sourceFolderId || !targetFolderId || sourceFolderId === targetFolderId) {
       return res.status(400).json({ error: 'Select two distinct folders to merge.' });
     }
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const source = db.folders.find((f) => f.id === sourceFolderId);
     const target = db.folders.find((f) => f.id === targetFolderId);
     if (!source || !target) return res.status(404).json({ error: 'Folder not found.' });
@@ -724,14 +847,14 @@ async function createApp() {
     });
     db.folders = db.folders.filter((f) => f.id !== source.id);
     addActivity(db, 'Merged folders', `${source.name} into ${target.name}`);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true });
   });
 
   // Broken-link health check
   app.post('/api/check-links', async (req, res) => {
     const { bookmarkIds } = req.body as { bookmarkIds?: string[] };
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const targets =
       Array.isArray(bookmarkIds) && bookmarkIds.length > 0
         ? db.bookmarks.filter((b) => bookmarkIds.includes(b.id))
@@ -751,13 +874,13 @@ async function createApp() {
     );
 
     addActivity(db, 'Link health check', `Checked ${limitedTargets.length} bookmark URLs`);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ checkedCount: limitedTargets.length, bookmarks: db.bookmarks });
   });
 
   // Duplicate detection & merging
-  app.get('/api/duplicates', async (_req, res) => {
-    const db = await getDb();
+  app.get('/api/duplicates', async (req, res) => {
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     res.json(findDuplicateGroups(db.bookmarks));
   });
 
@@ -769,7 +892,7 @@ async function createApp() {
     if (!primaryId || !Array.isArray(duplicateIds) || duplicateIds.length === 0) {
       return res.status(400).json({ error: 'Primary bookmark and duplicates are required.' });
     }
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const primary = db.bookmarks.find((b) => b.id === primaryId);
     if (!primary) return res.status(404).json({ error: 'Primary bookmark not found.' });
 
@@ -794,7 +917,7 @@ async function createApp() {
 
     db.bookmarks = db.bookmarks.filter((b) => !mergeSet.has(b.id));
     addActivity(db, 'Merged duplicates', `Merged ${mergeSet.size + 1} records into ${primary.title}`);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true, primary });
   });
 
@@ -804,7 +927,7 @@ async function createApp() {
     if (!html || typeof html !== 'string') {
       return res.status(400).json({ error: 'HTML bookmark export content is required.' });
     }
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const items = parseNetscapeBookmarkHtml(html, db.bookmarks);
     res.json({
       totalFound: items.length,
@@ -822,7 +945,7 @@ async function createApp() {
       return res.status(400).json({ error: 'No bookmarks selected for import.' });
     }
 
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     let importedCount = 0;
 
     const ensureFolderPath = (segments: string[]): string | null => {
@@ -889,13 +1012,13 @@ async function createApp() {
     }
 
     addActivity(db, 'Browser import', `Imported ${importedCount} bookmarks with folder structure`);
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ importedCount });
   });
 
   // Export endpoints (JSON, HTML, CSV)
   app.get('/api/export/:format', async (req, res) => {
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     const { format } = req.params;
 
     if (format === 'json') {
@@ -934,7 +1057,7 @@ async function createApp() {
       });
     }
 
-    const db = await getDb();
+    const db = await getDb(requireUser(req as AuthedRequest).id);
     if (mode === 'replace') {
       db.bookmarks = backup.bookmarks;
       db.folders = backup.folders;
@@ -971,19 +1094,33 @@ async function createApp() {
       addActivity(db, 'Merged backup', `Added ${added} non-duplicate bookmarks from backup`);
     }
 
-    await saveDb(db);
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json({ ok: true });
   });
 
   // User settings
   app.patch('/api/settings', async (req, res) => {
-    const db = await getDb();
-    db.settings = { ...db.settings, ...req.body };
-    await saveDb(db);
+    const db = await getDb(requireUser(req as AuthedRequest).id);
+    const body = req.body as Record<string, unknown>;
+    if (body.theme === 'light' || body.theme === 'dark') db.settings.theme = body.theme;
+    if (body.defaultView === 'grid' || body.defaultView === 'list') {
+      db.settings.defaultView = body.defaultView;
+    }
+    if (typeof body.autoAnalyzeOnAdd === 'boolean') {
+      db.settings.autoAnalyzeOnAdd = body.autoAnalyzeOnAdd;
+    }
+    if (typeof body.linkCheckTimeoutMs === 'number' && body.linkCheckTimeoutMs >= 1000) {
+      db.settings.linkCheckTimeoutMs = Math.min(body.linkCheckTimeoutMs, 20000);
+    }
+    await saveDb(requireUser(req as AuthedRequest).id, db);
     res.json(db.settings);
   });
 
   // Vite dev middleware vs static production serving
+  if (process.env.NODE_ENV === 'test') {
+    return app;
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -999,6 +1136,11 @@ async function createApp() {
     });
   }
 
+  return app;
+}
+
+async function startServer() {
+  const app = await createApp();
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`LinkSpace AI server running on http://0.0.0.0:${PORT}`);
     if (!isGeminiConfigured()) {
@@ -1007,4 +1149,9 @@ async function createApp() {
   });
 }
 
-createApp();
+const launchedDirectly = Boolean(
+  process.argv[1] && path.basename(process.argv[1]).startsWith('server')
+);
+if (launchedDirectly) {
+  startServer();
+}
