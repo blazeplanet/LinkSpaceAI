@@ -114,7 +114,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
               Automatic AI Categorization &amp; Summary on Add
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Automatically suggest categories, tags, and summaries when fetching a new URL.
+              Suggest categories, tags, folders, and summaries when fetching a new URL. If Gemini is unavailable, LinkSpace uses local rules and still lets you edit before saving.
             </p>
           </div>
           <input

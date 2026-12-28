@@ -1,0 +1,16 @@
+# Placeholder names only. Copy values into a local .dev.vars file if you use DeepSpace.
+# Never commit real tokens, keys, or JWTs.
+#
+# DeepSpace writes the real .dev.vars on the machine that runs the CLI.
+# App secrets belong in the DeepSpace secrets store, not in Git.
+
+AUTH_JWT_PUBLIC_KEY=
+AUTH_JWT_ISSUER=
+AUTH_WORKER_URL=
+API_WORKER_URL=
+PLATFORM_WORKER_URL=
+OWNER_USER_ID=
+APP_OWNER_JWT=
+APP_IDENTITY_TOKEN=
+ALLOW_DEBUG_ROUTES=
+DEEPSPACE_DEV=

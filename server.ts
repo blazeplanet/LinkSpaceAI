@@ -1,5 +1,6 @@
 import express from 'express';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import {
   addActivity,
@@ -8,6 +9,7 @@ import {
   findDuplicateGroups,
   getDb,
   parseNetscapeBookmarkHtml,
+  reconcileRecommendations,
   saveDb,
 } from './src/server/store.js';
 import {
@@ -17,15 +19,62 @@ import {
   validateSafePublicUrl,
 } from './src/server/ssrf.js';
 import {
-  analyzeBookmarkWithAI,
   generateFolderRecommendationsWithAI,
   isGeminiConfigured,
+  organizeBookmark,
   semanticSearchWithAI,
   summarizeBookmarkWithAI,
 } from './src/server/ai.js';
-import type { Bookmark, FolderNode, ImportPreviewItem, LinkSpaceDatabase } from './src/types/bookmark.js';
+import {
+  bookmarkNeedsOrganization,
+  buildOrganizationProposal,
+  uniqueTags,
+} from './src/server/organize.js';
+import type {
+  Bookmark,
+  FolderNode,
+  ImportPreviewItem,
+  LinkSpaceDatabase,
+  OrganizationProposal,
+} from './src/types/bookmark.js';
 
-const PORT = 3000;
+function loadLocalEnvFile(): void {
+  const envPath = path.resolve(process.cwd(), '.env');
+  if (!fs.existsSync(envPath)) return;
+  const raw = fs.readFileSync(envPath, 'utf8');
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) continue;
+    const eq = trimmed.indexOf('=');
+    const key = trimmed.slice(0, eq).trim();
+    const value = trimmed.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
+    if (key && process.env[key] === undefined) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadLocalEnvFile();
+
+const PORT = Number(process.env.PORT) || 3000;
+
+const BOOKMARK_PATCH_FIELDS = [
+  'title',
+  'url',
+  'favicon',
+  'description',
+  'aiSummary',
+  'category',
+  'subcategory',
+  'folderId',
+  'tags',
+  'isFavorite',
+  'status',
+  'httpStatus',
+  'redirectUrl',
+  'lastCheckedAt',
+  'notes',
+] as const;
 
 async function createApp() {
   const app = express();
@@ -47,6 +96,9 @@ async function createApp() {
   // Load full workspace state
   app.get('/api/workspace', async (_req, res) => {
     const db = await getDb();
+    if (reconcileRecommendations(db)) {
+      await saveDb(db);
+    }
     const duplicates = findDuplicateGroups(db.bookmarks);
     res.json({
       ...db,
@@ -100,40 +152,23 @@ async function createApp() {
           : 'Could not fetch live page metadata.';
     }
 
-    let aiSuggestion: {
-      category: string;
-      subcategory: string;
-      tags: string[];
-      aiSummary: string;
-      suggestedFolderId: string | null;
-      suggestedNewFolderName: string | null;
-    } | null = null;
+    let aiSuggestion: Awaited<ReturnType<typeof organizeBookmark>>['suggestion'] | null = null;
     let aiWarning: string | null = null;
 
     if (runAi) {
-      if (!isGeminiConfigured()) {
-        aiWarning =
-          'Gemini API key is not set in Secrets. Enter details manually or configure GEMINI_API_KEY.';
-      } else {
-        try {
-          const existingCategories = Array.from(
-            new Set(db.bookmarks.map((b) => b.category).filter(Boolean))
-          );
-          aiSuggestion = await analyzeBookmarkWithAI({
-            url: metadata.finalUrl,
-            title: metadata.title,
-            description: metadata.description,
-            textSnippet: metadata.textSnippet,
-            folders: db.folders,
-            existingCategories,
-          });
-        } catch (err) {
-          aiWarning =
-            err instanceof Error
-              ? `AI analysis unavailable (${err.message}). You can save with manual details.`
-              : 'AI analysis unavailable.';
-        }
-      }
+      const existingCategories = Array.from(
+        new Set(db.bookmarks.map((b) => b.category).filter(Boolean))
+      );
+      const organized = await organizeBookmark({
+        url: metadata.finalUrl,
+        title: metadata.title,
+        description: metadata.description,
+        textSnippet: metadata.textSnippet,
+        folders: db.folders,
+        existingCategories,
+      });
+      aiSuggestion = organized.suggestion;
+      aiWarning = organized.warning;
     }
 
     res.json({
@@ -203,9 +238,7 @@ async function createApp() {
       category: (body.category || 'Uncategorized').trim(),
       subcategory: (body.subcategory || '').trim(),
       folderId,
-      tags: Array.isArray(body.tags)
-        ? body.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
-        : [],
+      tags: Array.isArray(body.tags) ? uniqueTags(body.tags.map((t) => String(t))) : [],
       isFavorite: Boolean(body.isFavorite),
       status: body.status || 'unchecked',
       httpStatus: body.httpStatus ?? null,
@@ -232,7 +265,13 @@ async function createApp() {
     }
 
     const existing = db.bookmarks[index];
-    const updates = req.body as Partial<Bookmark>;
+    const rawUpdates = req.body as Partial<Bookmark>;
+    const updates: Partial<Bookmark> = {};
+    for (const field of BOOKMARK_PATCH_FIELDS) {
+      if (rawUpdates[field] !== undefined) {
+        (updates as Record<string, unknown>)[field] = rawUpdates[field];
+      }
+    }
 
     let nextUrl = existing.url;
     let nextNormalized = existing.normalizedUrl;
@@ -254,9 +293,7 @@ async function createApp() {
       id: existing.id,
       url: nextUrl,
       normalizedUrl: nextNormalized,
-      tags: Array.isArray(updates.tags)
-        ? updates.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean)
-        : existing.tags,
+      tags: Array.isArray(updates.tags) ? uniqueTags(updates.tags.map((t) => String(t))) : existing.tags,
       updatedAt: new Date().toISOString(),
     };
 
@@ -343,7 +380,7 @@ async function createApp() {
 
     if (!isGeminiConfigured()) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured in Secrets. AI summary cannot be generated right now.',
+        error: 'Gemini API key is not configured. Add GEMINI_API_KEY on the server to generate a new AI summary.',
       });
     }
 
@@ -389,7 +426,7 @@ async function createApp() {
     const db = await getDb();
     if (!isGeminiConfigured()) {
       return res.status(503).json({
-        error: 'Gemini API key is not configured in Secrets.',
+        error: 'Gemini API key is not configured. Local organization suggestions are still available.',
       });
     }
 
@@ -469,6 +506,123 @@ async function createApp() {
     }
 
     return res.status(400).json({ error: 'Invalid decision.' });
+  });
+
+  // Review-before-apply organization scan for saved bookmarks
+  app.post('/api/ai/organize', async (_req, res) => {
+    const db = await getDb();
+    const existingCategories = Array.from(
+      new Set(db.bookmarks.map((b) => b.category).filter(Boolean))
+    );
+    const candidates = db.bookmarks.filter(bookmarkNeedsOrganization).slice(0, 20);
+    const proposals: OrganizationProposal[] = [];
+    let usedFallback = !isGeminiConfigured();
+    let warning: string | null = usedFallback
+      ? 'Gemini is not configured, so these suggestions come from local organization rules.'
+      : null;
+
+    for (const bookmark of candidates) {
+      const organized = await organizeBookmark({
+        url: bookmark.url,
+        title: bookmark.title,
+        description: bookmark.description,
+        textSnippet: bookmark.aiSummary || bookmark.description,
+        folders: db.folders,
+        existingCategories,
+      });
+      if (organized.suggestion.source === 'fallback') usedFallback = true;
+      if (organized.warning && !warning) warning = organized.warning;
+
+      const proposal = buildOrganizationProposal({
+        bookmark,
+        suggestion: organized.suggestion,
+        folders: db.folders,
+      });
+      if (proposal) {
+        proposals.push({
+          ...proposal,
+          id: `org-${crypto.randomUUID().slice(0, 8)}`,
+        });
+      }
+    }
+
+    db.organizationProposals = [
+      ...proposals,
+      ...db.organizationProposals.filter((item) => item.status !== 'pending'),
+    ].slice(0, 40);
+    addActivity(
+      db,
+      'Organization scan',
+      `Prepared ${proposals.length} bookmark organization suggestion${proposals.length === 1 ? '' : 's'}`
+    );
+    await saveDb(db);
+    res.json({
+      proposals: db.organizationProposals,
+      scannedCount: candidates.length,
+      usedFallback,
+      warning,
+    });
+  });
+
+  app.post('/api/ai/organize/:id/:decision', async (req, res) => {
+    const { id, decision } = req.params;
+    const db = await getDb();
+    const proposal = db.organizationProposals.find((item) => item.id === id);
+    if (!proposal) return res.status(404).json({ error: 'Organization suggestion not found.' });
+
+    if (decision === 'dismiss') {
+      proposal.status = 'dismissed';
+      await saveDb(db);
+      return res.json({ ok: true, db });
+    }
+
+    if (decision !== 'approve') {
+      return res.status(400).json({ error: 'Invalid decision.' });
+    }
+
+    const bookmark = db.bookmarks.find((item) => item.id === proposal.bookmarkId);
+    if (!bookmark) {
+      proposal.status = 'dismissed';
+      await saveDb(db);
+      return res.status(404).json({ error: 'Bookmark not found.' });
+    }
+
+    let folderId = proposal.suggestedFolderId;
+    if (!folderId && proposal.suggestedNewFolderName) {
+      const existing = db.folders.find(
+        (folder) => folder.name.toLowerCase() === proposal.suggestedNewFolderName!.toLowerCase()
+      );
+      if (existing) {
+        folderId = existing.id;
+      } else {
+        const created: FolderNode = {
+          id: `fld-${crypto.randomUUID().slice(0, 8)}`,
+          name: proposal.suggestedNewFolderName,
+          parentId: null,
+          category: proposal.suggestedCategory || 'General',
+          createdAt: new Date().toISOString(),
+        };
+        db.folders.push(created);
+        folderId = created.id;
+      }
+    }
+
+    bookmark.category = proposal.suggestedCategory || bookmark.category;
+    bookmark.subcategory = proposal.suggestedSubcategory || bookmark.subcategory;
+    bookmark.tags = uniqueTags(proposal.suggestedTags);
+    if (proposal.suggestedSummary) bookmark.aiSummary = proposal.suggestedSummary;
+    if (folderId) bookmark.folderId = folderId;
+    bookmark.updatedAt = new Date().toISOString();
+    proposal.status = 'approved';
+    db.recommendations.forEach((rec) => {
+      if (rec.status !== 'pending') return;
+      const related = rec.bookmarkIds.includes(bookmark.id);
+      const alreadyFiled = rec.targetFolderId && bookmark.folderId === rec.targetFolderId;
+      if (related && alreadyFiled) rec.status = 'dismissed';
+    });
+    addActivity(db, 'Approved bookmark organization', bookmark.title);
+    await saveDb(db);
+    res.json({ ok: true, db });
   });
 
   // Folders CRUD
@@ -790,6 +944,9 @@ async function createApp() {
       if (backup.settings) {
         db.settings = { ...db.settings, ...backup.settings };
       }
+      if (Array.isArray(backup.organizationProposals)) {
+        db.organizationProposals = backup.organizationProposals;
+      }
       addActivity(
         db,
         'Restored full backup',
@@ -844,6 +1001,9 @@ async function createApp() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`LinkSpace AI server running on http://0.0.0.0:${PORT}`);
+    if (!isGeminiConfigured()) {
+      console.log('Gemini is not configured. Bookmark organization will use local fallback rules.');
+    }
   });
 }
 

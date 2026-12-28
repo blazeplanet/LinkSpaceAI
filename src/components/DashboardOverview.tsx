@@ -11,13 +11,19 @@ import {
   X,
 } from 'lucide-react';
 import type { ActivityItem } from '../api/client';
-import type { Bookmark, FolderNode, SmartRecommendation } from '../types/bookmark';
+import type {
+  Bookmark,
+  FolderNode,
+  OrganizationProposal,
+  SmartRecommendation,
+} from '../types/bookmark';
 import type { AppRoute } from '../router';
 
 interface DashboardOverviewProps {
   bookmarks: Bookmark[];
   folders: FolderNode[];
   recommendations: SmartRecommendation[];
+  organizationProposals: OrganizationProposal[];
   activity: ActivityItem[];
   duplicatesCount: number;
   checkingLinks: boolean;
@@ -32,6 +38,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   bookmarks,
   folders,
   recommendations,
+  organizationProposals,
   activity,
   duplicatesCount,
   checkingLinks,
@@ -52,6 +59,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     (b) => b.status === 'error' || b.status === 'unreachable'
   );
   const pendingRecommendations = recommendations.filter((r) => r.status === 'pending');
+  const pendingOrganization = organizationProposals.filter((p) => p.status === 'pending');
 
   const stats = [
     {
@@ -74,7 +82,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     },
     {
       label: 'Pending AI Insights',
-      value: pendingRecommendations.length,
+      value: pendingRecommendations.length + pendingOrganization.length,
       detail: `${duplicatesCount} duplicate groups`,
       action: () => onNavigate('discovery'),
     },
@@ -256,11 +264,25 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               </button>
             </div>
 
-            {pendingRecommendations.length === 0 ? (
+            {pendingRecommendations.length === 0 && pendingOrganization.length === 0 ? (
               <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                No pending folder reorganization suggestions. Run an AI Discovery scan anytime to review improvements.
+                No pending organization suggestions. Open AI Discovery to review categories, tags, folders, and summaries before anything changes.
               </p>
             ) : (
+              <>
+              {pendingOrganization.slice(0, 2).map((proposal) => (
+                <div
+                  key={proposal.id}
+                  className="mt-3 p-3.5 rounded-lg bg-slate-50 dark:bg-[#090F20] border border-slate-200 dark:border-[#1E2B4D]"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Organize {proposal.title}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {proposal.reason}
+                  </p>
+                </div>
+              ))}
               <div className="mt-3 space-y-3">
                 {pendingRecommendations.slice(0, 3).map((rec) => (
                   <div
@@ -294,6 +316,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   </div>
                 ))}
               </div>
+              </>
             )}
           </section>
 

@@ -239,6 +239,7 @@ function createSeedDatabase(): LinkSpaceDatabase {
     bookmarks,
     folders,
     recommendations,
+    organizationProposals: [],
     settings: {
       theme: 'dark',
       defaultView: 'grid',
@@ -258,11 +259,30 @@ function createSeedDatabase(): LinkSpaceDatabase {
 
 let cachedDb: LinkSpaceDatabase | null = null;
 
+function normalizeDatabase(db: LinkSpaceDatabase): LinkSpaceDatabase {
+  return {
+    ...db,
+    bookmarks: Array.isArray(db.bookmarks) ? db.bookmarks : [],
+    folders: Array.isArray(db.folders) ? db.folders : [],
+    recommendations: Array.isArray(db.recommendations) ? db.recommendations : [],
+    organizationProposals: Array.isArray(db.organizationProposals)
+      ? db.organizationProposals
+      : [],
+    activity: Array.isArray(db.activity) ? db.activity : [],
+    settings: {
+      theme: db.settings?.theme === 'light' ? 'light' : 'dark',
+      defaultView: db.settings?.defaultView === 'list' ? 'list' : 'grid',
+      autoAnalyzeOnAdd: db.settings?.autoAnalyzeOnAdd !== false,
+      linkCheckTimeoutMs: db.settings?.linkCheckTimeoutMs || 5500,
+    },
+  };
+}
+
 export async function getDb(): Promise<LinkSpaceDatabase> {
   if (cachedDb) return cachedDb;
   try {
     const raw = await fs.readFile(DATA_FILE, 'utf8');
-    cachedDb = JSON.parse(raw) as LinkSpaceDatabase;
+    cachedDb = normalizeDatabase(JSON.parse(raw) as LinkSpaceDatabase);
     return cachedDb;
   } catch {
     cachedDb = createSeedDatabase();
@@ -279,6 +299,24 @@ export async function saveDb(db: LinkSpaceDatabase): Promise<void> {
   } catch {
     // Ephemeral fallback: keep in-memory cache if filesystem is read-only
   }
+}
+
+export function reconcileRecommendations(db: LinkSpaceDatabase): boolean {
+  let changed = false;
+  for (const rec of db.recommendations) {
+    if (rec.status !== 'pending' || !rec.targetFolderId) continue;
+    const related = rec.bookmarkIds
+      .map((id) => db.bookmarks.find((bookmark) => bookmark.id === id))
+      .filter((bookmark): bookmark is NonNullable<typeof bookmark> => Boolean(bookmark));
+    if (
+      related.length > 0 &&
+      related.every((bookmark) => bookmark.folderId === rec.targetFolderId)
+    ) {
+      rec.status = 'dismissed';
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export function addActivity(db: LinkSpaceDatabase, action: string, detail: string): void {

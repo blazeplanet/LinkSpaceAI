@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -38,10 +38,20 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
+  const [organizing, setOrganizing] = useState(false);
   const [checkingLink, setCheckingLink] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +80,48 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
       setError(err instanceof Error ? err.message : 'Failed to update bookmark.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSuggestOrganization = async () => {
+    setError(null);
+    setWarning(null);
+    setFeedback(null);
+    setOrganizing(true);
+    try {
+      const preview = await api.previewBookmark(url.trim() || bookmark.url, true);
+      if (preview.aiSuggestion) {
+        if (!category.trim() || category === 'Uncategorized') {
+          setCategory(preview.aiSuggestion.category || category);
+        }
+        if (!subcategory.trim()) {
+          setSubcategory(preview.aiSuggestion.subcategory || subcategory);
+        }
+        const mergedTags = Array.from(
+          new Set(
+            [...tagsInput.split(','), ...preview.aiSuggestion.tags]
+              .map((tag) => tag.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+        setTagsInput(mergedTags.join(', '));
+        if (!aiSummary.trim() && preview.aiSuggestion.aiSummary) {
+          setAiSummary(preview.aiSuggestion.aiSummary);
+        }
+        if (!folderId && preview.aiSuggestion.suggestedFolderId) {
+          setFolderId(preview.aiSuggestion.suggestedFolderId);
+        }
+        setFeedback(
+          preview.aiSuggestion.source === 'fallback'
+            ? 'Local organization suggestions are filled in. Existing details were kept. Review them, then save if they look right.'
+            : 'AI organization suggestions are filled in. Existing details were kept. Review them, then save if they look right.'
+        );
+      }
+      if (preview.aiWarning) setWarning(preview.aiWarning);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not suggest organization.');
+    } finally {
+      setOrganizing(false);
     }
   };
 
@@ -164,6 +216,13 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
             <div className="flex items-start gap-2 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-300">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
+            </div>
+          )}
+
+          {warning && (
+            <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{warning}</span>
             </div>
           )}
 
@@ -279,19 +338,34 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
               <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 AI Website Summary
               </label>
-              <button
-                type="button"
-                onClick={handleRegenerateSummary}
-                disabled={summarizing}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1769FF] dark:text-[#00D9FF] hover:underline disabled:opacity-50"
-              >
-                {summarizing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                Regenerate Summary
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleSuggestOrganization}
+                  disabled={organizing}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1769FF] dark:text-[#00D9FF] hover:underline disabled:opacity-50"
+                >
+                  {organizing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Suggest Organization
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRegenerateSummary}
+                  disabled={summarizing}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#1769FF] dark:text-[#00D9FF] hover:underline disabled:opacity-50"
+                >
+                  {summarizing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Regenerate Summary
+                </button>
+              </div>
             </div>
             <textarea
               rows={3}

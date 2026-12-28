@@ -32,6 +32,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const countDirectAndNested = (folderId: string): number => {
     const childIds = folders.filter((f) => f.parentId === folderId).map((f) => f.id);
@@ -159,14 +160,28 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
                       >
                         <Pencil className="w-3 h-3" />
                       </button>
-                      <button
-                        type="button"
-                        title="Delete folder"
-                        onClick={() => onDeleteFolder(folder.id, folder.name)}
-                        className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-500"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {confirmDeleteId === folder.id ? (
+                        <button
+                          type="button"
+                          title="Confirm delete folder"
+                          onClick={() => {
+                            void onDeleteFolder(folder.id, folder.name);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-rose-600 text-white"
+                        >
+                          Delete?
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          title="Delete folder"
+                          onClick={() => setConfirmDeleteId(folder.id)}
+                          className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-500"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                     <span className="text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 group-hover:hidden">
                       {count}

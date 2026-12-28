@@ -5,6 +5,7 @@ import type {
   FolderNode,
   ImportPreviewItem,
   LinkSpaceDatabase,
+  OrganizationProposal,
   SmartRecommendation,
   UserSettings,
 } from '../types/bookmark';
@@ -30,6 +31,7 @@ export interface PreviewBookmarkResponse {
     aiSummary: string;
     suggestedFolderId: string | null;
     suggestedNewFolderName: string | null;
+    source?: 'ai' | 'fallback';
   } | null;
   metadataWarning: string | null;
   aiWarning: string | null;
@@ -115,6 +117,21 @@ export const api = {
 
   generateRecommendations: () =>
     requestJson<SmartRecommendation[]>('/api/ai/recommendations', {
+      method: 'POST',
+    }),
+
+  organizeLibrary: () =>
+    requestJson<{
+      proposals: OrganizationProposal[];
+      scannedCount: number;
+      usedFallback: boolean;
+      warning: string | null;
+    }>('/api/ai/organize', {
+      method: 'POST',
+    }),
+
+  decideOrganization: (id: string, decision: 'approve' | 'dismiss') =>
+    requestJson<{ ok: boolean }>(`/api/ai/organize/${id}/${decision}`, {
       method: 'POST',
     }),
 

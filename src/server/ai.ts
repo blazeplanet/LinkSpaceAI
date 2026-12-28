@@ -1,5 +1,10 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import type { Bookmark, FolderNode } from '../types/bookmark.js';
+import {
+  heuristicOrganize,
+  sanitizeOrganizationSuggestion,
+  type OrganizationSuggestion,
+} from './organize.js';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -22,14 +27,7 @@ export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
 }
 
-export interface BookmarkAnalysisResult {
-  category: string;
-  subcategory: string;
-  tags: string[];
-  aiSummary: string;
-  suggestedFolderId: string | null;
-  suggestedNewFolderName: string | null;
-}
+export type BookmarkAnalysisResult = OrganizationSuggestion;
 
 export async function analyzeBookmarkWithAI(params: {
   url: string;
@@ -55,7 +53,10 @@ export async function analyzeBookmarkWithAI(params: {
     `Existing categories: ${params.existingCategories.join(', ') || 'Technology, Artificial Intelligence, Business, Design'}`,
     `Existing folders:\n${folderContext || 'None'}`,
     '',
-    'Return a concise 2-3 sentence summary explaining what the website does, its primary subject, and why it is useful. Pick a broad main category, a specific subcategory, 3-5 lowercase tags, and either match an existing folder ID or propose a concise new folder name if none fits.',
+    'Return a concise 2-3 sentence summary explaining what the website does, its primary subject, and why it is useful.',
+    'Reuse an existing category name when it already fits. Prefer a broad category and a specific subcategory.',
+    'Generate 3-5 lowercase tags. Match an existing folder ID when one fits. Propose a concise new folder name only when no existing folder is a good home.',
+    'Do not invent overly specific categories, and do not recommend deleting or rewriting unrelated bookmarks.',
   ].join('\n');
 
   const response = await ai.models.generateContent({
@@ -92,25 +93,54 @@ export async function analyzeBookmarkWithAI(params: {
     suggestedNewFolderName?: string;
   };
 
-  const validFolderIds = new Set(params.folders.map((f) => f.id));
-  const matchedFolderId =
-    parsed.suggestedFolderId && validFolderIds.has(parsed.suggestedFolderId)
-      ? parsed.suggestedFolderId
-      : null;
+  return sanitizeOrganizationSuggestion(
+    {
+      category: parsed.category,
+      subcategory: parsed.subcategory,
+      tags: parsed.tags,
+      aiSummary: parsed.aiSummary,
+      suggestedFolderId: parsed.suggestedFolderId ?? null,
+      suggestedNewFolderName: parsed.suggestedNewFolderName ?? null,
+    },
+    {
+      url: params.url,
+      title: params.title,
+      description: params.description,
+      folders: params.folders,
+      existingCategories: params.existingCategories,
+      source: 'ai',
+    }
+  );
+}
 
-  return {
-    category: parsed.category?.trim() || 'Technology',
-    subcategory: parsed.subcategory?.trim() || 'Web Resources',
-    tags: Array.isArray(parsed.tags)
-      ? parsed.tags.map((t) => String(t).trim().toLowerCase()).filter(Boolean).slice(0, 6)
-      : [],
-    aiSummary: parsed.aiSummary?.trim() || params.description || 'Saved web resource.',
-    suggestedFolderId: matchedFolderId,
-    suggestedNewFolderName:
-      !matchedFolderId && parsed.suggestedNewFolderName?.trim()
-        ? parsed.suggestedNewFolderName.trim()
-        : null,
-  };
+export async function organizeBookmark(params: {
+  url: string;
+  title: string;
+  description: string;
+  textSnippet: string;
+  folders: FolderNode[];
+  existingCategories: string[];
+}): Promise<{ suggestion: BookmarkAnalysisResult; warning: string | null }> {
+  if (!isGeminiConfigured()) {
+    return {
+      suggestion: heuristicOrganize(params),
+      warning:
+        'Gemini is not configured, so LinkSpace used local organization rules. You can edit every suggestion before saving.',
+    };
+  }
+
+  try {
+    const suggestion = await analyzeBookmarkWithAI(params);
+    return { suggestion, warning: null };
+  } catch (err) {
+    return {
+      suggestion: heuristicOrganize(params),
+      warning:
+        err instanceof Error
+          ? `AI organization unavailable (${err.message}). Showing local suggestions instead.`
+          : 'AI organization unavailable. Showing local suggestions instead.',
+    };
+  }
 }
 
 export async function summarizeBookmarkWithAI(bookmark: Bookmark): Promise<string> {
