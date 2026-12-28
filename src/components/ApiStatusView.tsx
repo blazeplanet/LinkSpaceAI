@@ -7,6 +7,7 @@ export const ApiStatusView: React.FC = () => {
     ok: boolean;
     service: string;
     geminiConfigured: boolean;
+    signedIn: boolean;
     bookmarkCount: number;
     folderCount: number;
     timestamp: string;
@@ -88,6 +89,14 @@ export const ApiStatusView: React.FC = () => {
               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                 <ShieldCheck className="w-4 h-4" />
                 Enforced (Private &amp; Metadata IPs Blocked)
+              </span>
+            </div>
+
+            <div className="py-3 flex items-center justify-between">
+              <span className="text-slate-600 dark:text-slate-300">Account session</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="w-4 h-4" />
+                {health.signedIn ? 'Signed in' : 'Signed out'}
               </span>
             </div>
 

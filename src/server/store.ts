@@ -12,8 +12,32 @@ import type {
 } from '../types/bookmark.js';
 import { normalizeUrl } from './ssrf.js';
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
-const DATA_FILE = path.join(DATA_DIR, 'linkspace-db.json');
+function dataDir(): string {
+  return path.resolve(process.env.LINKSPACE_DATA_DIR || path.join(process.cwd(), '.data'));
+}
+
+function librariesDir(): string {
+  return path.join(dataDir(), 'libraries');
+}
+
+function libraryFile(userId: string): string {
+  if (!/^usr-[a-zA-Z0-9-]+$/.test(userId)) {
+    throw new Error('Invalid user id.');
+  }
+  return path.join(librariesDir(), `${userId}.json`);
+}
+
+function legacyLibraryFile(): string {
+  return path.join(dataDir(), 'linkspace-db.json');
+}
+
+function claimedLegacyFile(): string {
+  return path.join(dataDir(), 'legacy', 'linkspace-db.claimed.json');
+}
+
+function claimRecordFile(): string {
+  return path.join(dataDir(), 'legacy-claim.json');
+}
 
 function createSeedDatabase(): LinkSpaceDatabase {
   const now = new Date();
@@ -257,7 +281,95 @@ function createSeedDatabase(): LinkSpaceDatabase {
   };
 }
 
-let cachedDb: LinkSpaceDatabase | null = null;
+const libraryCache = new Map<string, LinkSpaceDatabase>();
+
+export function resetLibraryStateForTests(): void {
+  libraryCache.clear();
+}
+
+export function createEmptyDatabase(): LinkSpaceDatabase {
+  return {
+    bookmarks: [],
+    folders: [],
+    recommendations: [],
+    organizationProposals: [],
+    settings: {
+      theme: 'dark',
+      defaultView: 'grid',
+      autoAnalyzeOnAdd: true,
+      linkCheckTimeoutMs: 5500,
+    },
+    activity: [
+      {
+        id: `act-${crypto.randomUUID().slice(0, 8)}`,
+        action: 'Library created',
+        detail: 'Your personal LinkSpace library is ready.',
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  };
+}
+
+async function readLegacyLibrary(): Promise<LinkSpaceDatabase | null> {
+  try {
+    const raw = await fs.readFile(legacyLibraryFile(), 'utf8');
+    return normalizeDatabase(JSON.parse(raw) as LinkSpaceDatabase);
+  } catch {
+    return null;
+  }
+}
+
+async function readClaimRecord(): Promise<{ claimedByUserId: string; claimedAt: string } | null> {
+  try {
+    const raw = await fs.readFile(claimRecordFile(), 'utf8');
+    const parsed = JSON.parse(raw) as { claimedByUserId?: string; claimedAt?: string };
+    if (!parsed.claimedByUserId || !parsed.claimedAt) return null;
+    return { claimedByUserId: parsed.claimedByUserId, claimedAt: parsed.claimedAt };
+  } catch {
+    return null;
+  }
+}
+
+export async function prepareLibraryForNewUser(
+  userId: string,
+  isFirstUser: boolean
+): Promise<{ claimedLegacy: boolean; bookmarkCount: number }> {
+  const existingClaim = await readClaimRecord();
+  const legacy = existingClaim ? null : await readLegacyLibrary();
+
+  if (legacy) {
+    addActivity(
+      legacy,
+      'Library claimed',
+      'The previous shared library was moved into this account so no bookmarks were lost.'
+    );
+    await saveDb(userId, legacy);
+    await fs.mkdir(path.join(dataDir(), 'legacy'), { recursive: true });
+    try {
+      await fs.rename(legacyLibraryFile(), claimedLegacyFile());
+    } catch {
+      await fs.writeFile(claimedLegacyFile(), JSON.stringify(legacy, null, 2), 'utf8');
+    }
+    await fs.writeFile(
+      claimRecordFile(),
+      JSON.stringify(
+        {
+          claimedByUserId: userId,
+          claimedAt: new Date().toISOString(),
+          bookmarkCount: legacy.bookmarks.length,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    return { claimedLegacy: true, bookmarkCount: legacy.bookmarks.length };
+  }
+
+  const db = isFirstUser ? createSeedDatabase() : createEmptyDatabase();
+  await saveDb(userId, db);
+  return { claimedLegacy: false, bookmarkCount: db.bookmarks.length };
+}
 
 function normalizeDatabase(db: LinkSpaceDatabase): LinkSpaceDatabase {
   return {
@@ -278,24 +390,29 @@ function normalizeDatabase(db: LinkSpaceDatabase): LinkSpaceDatabase {
   };
 }
 
-export async function getDb(): Promise<LinkSpaceDatabase> {
-  if (cachedDb) return cachedDb;
+export async function getDb(userId: string): Promise<LinkSpaceDatabase> {
+  const cached = libraryCache.get(userId);
+  if (cached) return cached;
   try {
-    const raw = await fs.readFile(DATA_FILE, 'utf8');
-    cachedDb = normalizeDatabase(JSON.parse(raw) as LinkSpaceDatabase);
-    return cachedDb;
+    const raw = await fs.readFile(libraryFile(userId), 'utf8');
+    const db = normalizeDatabase(JSON.parse(raw) as LinkSpaceDatabase);
+    libraryCache.set(userId, db);
+    return db;
   } catch {
-    cachedDb = createSeedDatabase();
-    await saveDb(cachedDb);
-    return cachedDb;
+    const db = createEmptyDatabase();
+    await saveDb(userId, db);
+    return db;
   }
 }
 
-export async function saveDb(db: LinkSpaceDatabase): Promise<void> {
-  cachedDb = db;
+export async function saveDb(userId: string, db: LinkSpaceDatabase): Promise<void> {
+  libraryCache.set(userId, db);
   try {
-    await fs.mkdir(DATA_DIR, { recursive: true });
-    await fs.writeFile(DATA_FILE, JSON.stringify(db, null, 2), 'utf8');
+    await fs.mkdir(librariesDir(), { recursive: true });
+    const target = libraryFile(userId);
+    const tempPath = `${target}.${crypto.randomUUID()}.tmp`;
+    await fs.writeFile(tempPath, JSON.stringify(db, null, 2), 'utf8');
+    await fs.rename(tempPath, target);
   } catch {
     // Ephemeral fallback: keep in-memory cache if filesystem is read-only
   }

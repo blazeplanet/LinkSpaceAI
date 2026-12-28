@@ -1,14 +1,21 @@
 import React, { useState } from 'react';
-import { Check, Moon, Sun } from 'lucide-react';
-import { api } from '../api/client';
+import { Check, LogOut, Moon, Sun } from 'lucide-react';
+import { api, type AuthUser } from '../api/client';
 import type { UserSettings } from '../types/bookmark';
 
 interface SettingsViewProps {
   settings: UserSettings;
+  user: AuthUser;
+  onSignOut: () => Promise<void> | void;
   onUpdateSettings: (next: UserSettings) => void;
 }
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSettings }) => {
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  settings,
+  user,
+  onSignOut,
+  onUpdateSettings,
+}) => {
   const [saved, setSaved] = useState(false);
 
   const patch = async (partial: Partial<UserSettings>) => {
@@ -20,6 +27,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdateSe
 
   return (
     <div className="max-w-3xl space-y-6">
+      <section className="p-6 rounded-xl bg-white dark:bg-[#101933] border border-slate-200 dark:border-[#1E2B4D] space-y-4">
+        <div>
+          <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            Account
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            This library belongs only to your signed-in account.
+          </p>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm font-medium text-slate-900 dark:text-slate-100">{user.name}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{user.email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSignOut()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-[#1E2B4D] hover:border-[#1769FF] text-slate-700 dark:text-slate-200"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            Sign out
+          </button>
+        </div>
+      </section>
+
       <section className="p-6 rounded-xl bg-white dark:bg-[#101933] border border-slate-200 dark:border-[#1E2B4D] space-y-6">
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-[#1E2B4D] pb-4">
           <div>

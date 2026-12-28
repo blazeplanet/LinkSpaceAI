@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  LogOut,
   Menu,
   Moon,
   Plus,
@@ -24,7 +25,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { api, type ActivityItem } from './api/client';
+import { api, type ActivityItem, type AuthUser } from './api/client';
 import { pathnameForRoute, routeFromPathname, type AppRoute } from './router';
 import { LinkSpaceLogo } from './components/LinkSpaceLogo';
 import { FolderTree } from './components/FolderTree';
@@ -36,6 +37,7 @@ import { DiscoveryView } from './components/DiscoveryView';
 import { ImportExportView } from './components/ImportExportView';
 import { ApiStatusView } from './components/ApiStatusView';
 import { SettingsView } from './components/SettingsView';
+import { AuthScreen } from './components/AuthScreen';
 import type {
   Bookmark,
   FolderNode,
@@ -74,6 +76,9 @@ export function App() {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [libraryNotice, setLibraryNotice] = useState<string | null>(null);
 
   // Filters, search, sorting, selection
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -126,8 +131,31 @@ export function App() {
   };
 
   useEffect(() => {
-    refreshWorkspace();
+    let cancelled = false;
+    api
+      .getMe()
+      .then((result) => {
+        if (!cancelled) setUser(result.user);
+      })
+      .catch(() => {
+        if (!cancelled) setUser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    refreshWorkspace();
+  }, [user]);
 
   useEffect(() => {
     const onPopState = () => {
@@ -444,6 +472,42 @@ export function App() {
     route === 'smart' ||
     Boolean(selectedFolderId);
 
+  const handleAuthenticated = (nextUser: AuthUser, notice?: string | null) => {
+    setUser(nextUser);
+    setLibraryNotice(notice || null);
+    setLoadError(null);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await api.signOut();
+    } catch {
+      // Clear local state even if the network request fails.
+    }
+    setUser(null);
+    setBookmarks([]);
+    setFolders([]);
+    setRecommendations([]);
+    setOrganizationProposals([]);
+    setActivity([]);
+    setDetailBookmark(null);
+    setLibraryNotice(null);
+    setSelectedFolderId(null);
+    setSelectedIds([]);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-[#090F20] flex items-center justify-center">
+        <Loader2 className="w-6 h-6 animate-spin text-[#1769FF]" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#090F20] text-slate-900 dark:text-slate-100">
       {/* Mobile Sidebar Backdrop */}
@@ -506,6 +570,17 @@ export function App() {
               );
             })}
           </nav>
+
+          <div className="sm:hidden px-1">
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60"
+            >
+              <LogOut className="w-4 h-4" />
+              Sign out
+            </button>
+          </div>
 
           <div className="pt-4 border-t border-slate-200 dark:border-[#1E2B4D]">
             <FolderTree
@@ -638,6 +713,23 @@ export function App() {
               <Plus className="w-4 h-4" />
               Add Bookmark
             </button>
+
+            <div className="hidden sm:flex items-center gap-2 pl-1">
+              <div className="text-right min-w-0">
+                <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate max-w-[140px]">
+                  {user.name}
+                </p>
+                <p className="text-[11px] text-slate-400 truncate max-w-[140px]">{user.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                aria-label="Sign out"
+                className="p-2 rounded-lg text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </header>
 
@@ -660,6 +752,19 @@ export function App() {
 
         {/* Viewport Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1280px] w-full mx-auto">
+          {libraryNotice && (
+            <div className="mb-4 p-3 rounded-xl bg-[#1769FF]/10 border border-[#1769FF]/20 text-xs text-slate-700 dark:text-slate-200 flex items-start justify-between gap-3">
+              <p>{libraryNotice}</p>
+              <button
+                type="button"
+                onClick={() => setLibraryNotice(null)}
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                aria-label="Dismiss notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {[1, 2, 3, 4, 5, 6].map((n) => (
@@ -707,6 +812,8 @@ export function App() {
           ) : route === 'settings' ? (
             <SettingsView
               settings={settings}
+              user={user}
+              onSignOut={handleSignOut}
               onUpdateSettings={(next) => {
                 setSettings(next);
                 setViewMode(next.defaultView);
