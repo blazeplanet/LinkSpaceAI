@@ -45,6 +45,7 @@ import type {
   SmartRecommendation,
   UserSettings,
 } from './types/bookmark';
+import { nestedFolderOptionLabel } from './lib/folderPath';
 
 type SmartCollectionKey =
   | 'recently_added'
@@ -94,6 +95,7 @@ export function App() {
   const [aiSearchIds, setAiSearchIds] = useState<string[] | null>(null);
   const [aiSearchExplanation, setAiSearchExplanation] = useState<string | null>(null);
   const [aiSearchError, setAiSearchError] = useState<string | null>(null);
+  const [aiSearchSource, setAiSearchSource] = useState<'embeddings' | 'ai' | 'local' | null>(null);
   const [searchingAi, setSearchingAi] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -226,15 +228,22 @@ export function App() {
     return result;
   };
 
+  const resetAiSearchUi = () => {
+    setAiSearchIds(null);
+    setAiSearchExplanation(null);
+    setAiSearchSource(null);
+    setAiSearchError(null);
+  };
+
   const handleRunSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     setAiSearchError(null);
     if (!searchQuery.trim()) {
-      setAiSearchIds(null);
-      setAiSearchExplanation(null);
+      resetAiSearchUi();
       return;
     }
 
+    setSelectedFolderId(null);
     if (route === 'dashboard' || route === 'discovery' || route === 'import-export' || route === 'api-status' || route === 'settings') {
       navigate('all');
     }
@@ -245,9 +254,10 @@ export function App() {
         const res = await api.semanticSearch(searchQuery.trim());
         setAiSearchIds(res.bookmarkIds);
         setAiSearchExplanation(res.explanation);
+        setAiSearchSource(res.source || 'local');
+        setAiSearchError(res.warning || null);
       } catch (err) {
-        setAiSearchIds(null);
-        setAiSearchExplanation(null);
+        resetAiSearchUi();
         setAiSearchError(
           err instanceof Error
             ? `${err.message} Showing keyword matches instead.`
@@ -257,8 +267,7 @@ export function App() {
         setSearchingAi(false);
       }
     } else {
-      setAiSearchIds(null);
-      setAiSearchExplanation(null);
+      resetAiSearchUi();
     }
   };
 
@@ -654,8 +663,7 @@ export function App() {
               onChange={(e) => {
                 setSearchQuery(e.target.value);
                 if (!e.target.value.trim()) {
-                  setAiSearchIds(null);
-                  setAiSearchExplanation(null);
+                  resetAiSearchUi();
                 }
               }}
               className="flex-1 bg-transparent text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none min-w-0"
@@ -665,8 +673,7 @@ export function App() {
                 type="button"
                 onClick={() => {
                   setSearchMode('keyword');
-                  setAiSearchIds(null);
-                  setAiSearchExplanation(null);
+                  resetAiSearchUi();
                 }}
                 className={`px-2 py-0.5 text-[11px] font-medium rounded ${
                   searchMode === 'keyword'
@@ -747,6 +754,18 @@ export function App() {
               onChange={(e) => setSearchQuery(e.target.value)}
               className="flex-1 bg-transparent text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
             />
+            <button
+              type="button"
+              onClick={() => {
+                setSearchMode(searchMode === 'ai' ? 'keyword' : 'ai');
+                resetAiSearchUi();
+              }}
+              className={`px-2 py-0.5 text-[11px] font-medium rounded ${
+                searchMode === 'ai' ? 'bg-[#925CFF] text-white' : 'bg-slate-900 dark:bg-[#1769FF] text-white'
+              }`}
+            >
+              {searchMode === 'ai' ? 'AI' : 'Keyword'}
+            </button>
           </form>
         </div>
 
@@ -854,13 +873,19 @@ export function App() {
               {aiSearchExplanation && (
                 <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#925CFF]/10 border border-[#925CFF]/30 text-xs text-slate-800 dark:text-slate-200">
                   <span>
-                    <strong>AI Semantic Search:</strong> {aiSearchExplanation}
+                    <strong>
+                      {aiSearchSource === 'embeddings'
+                        ? 'Embedding Search:'
+                        : aiSearchSource === 'ai'
+                          ? 'AI Semantic Search:'
+                          : 'Local Meaning Search:'}
+                    </strong>{' '}
+                    {aiSearchExplanation}
                   </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setAiSearchIds(null);
-                      setAiSearchExplanation(null);
+                      resetAiSearchUi();
                       setSearchQuery('');
                     }}
                     className="text-xs font-medium text-[#1769FF] dark:text-[#00D9FF] hover:underline shrink-0"
@@ -871,8 +896,15 @@ export function App() {
               )}
 
               {aiSearchError && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
-                  {aiSearchError}
+                <div className="flex items-start justify-between gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
+                  <span>{aiSearchError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAiSearchError(null)}
+                    className="text-xs font-medium hover:underline shrink-0"
+                  >
+                    Dismiss
+                  </button>
                 </div>
               )}
 
@@ -1004,7 +1036,7 @@ export function App() {
                       <option value="">Uncategorized</option>
                       {folders.map((f) => (
                         <option key={f.id} value={f.id}>
-                          {f.name}
+                          {nestedFolderOptionLabel(folders, f)}
                         </option>
                       ))}
                     </select>

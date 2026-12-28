@@ -10,8 +10,9 @@ LinkSpace AI is a bookmark organizer that helps you save websites, fetch their d
 - A private bookmark library for each signed-in account
 - Save, edit, delete, favorite, search, filter, and sort bookmarks
 - Nested folders with drag-and-drop
-- Keyword search, plus AI search when a Gemini key is configured
-- Local organization fallback when Gemini is missing or fails
+- AI organization that files bookmarks into category and subcategory folders
+- Keyword search, plus meaning-based search with Gemini embeddings when a key is configured
+- Local meaning-based search and organization fallbacks when Gemini is missing or fails
 - Review-before-apply organization suggestions for saved bookmarks
 - Browser HTML import with preview
 - HTML, CSV, and JSON export, plus JSON backup restore
@@ -49,13 +50,13 @@ This is a practical step that can later move to DeepSpace auth and storage. Deep
 
 ## Gemini API key
 
-AI categorization, summaries, semantic search, and folder scans use Gemini on the **server**. The key is never sent to the browser.
+AI categorization, summaries, embedding search, and folder scans use Gemini on the **server**. The key is never sent to the browser.
 
 1. Copy `.env.example` to `.env`
 2. Set `GEMINI_API_KEY` to your own key
 3. Restart `npm run dev`
 
-If the key is missing, you can still save bookmarks. LinkSpace will suggest categories, tags, folders, and summaries with local rules, and you can edit everything before saving.
+If the key is missing, you can still save bookmarks. LinkSpace will suggest categories, tags, nested folders, and summaries with local rules, and you can edit everything before saving. Meaning-based search also keeps working with a local fallback.
 
 Do not put API keys in frontend code, screenshots, or Git commits.
 
@@ -94,8 +95,10 @@ If those tokens were ever committed, rotate them with the DeepSpace owner accoun
 - `src/components/AuthScreen.tsx` — sign-in and sign-up screen
 - `server.ts` — Express API and Vite middleware
 - `src/server/auth.ts` — accounts, password hashing, and sessions
-- `src/server/ai.ts` — Gemini calls and fallbacks
+- `src/server/ai.ts` — Gemini calls, embeddings, and fallbacks
 - `src/server/organize.ts` — categorization, tagging, and folder matching
+- `src/server/folders.ts` — nested category and subcategory folders
+- `src/server/search.ts` — local meaning-based search and query filters
 - `src/server/ssrf.ts` — URL safety checks
 - `src/server/store.ts` — per-user JSON library storage
 - `COPILOT_INSTRUCTIONS.md` — product spec
@@ -103,6 +106,6 @@ If those tokens were ever committed, rotate them with the DeepSpace owner accoun
 ## Still planned
 
 - DeepSpace database, auth, and deployment
-- Embeddings-based semantic search
 - Password reset and social sign-in
+- Import preview with AI category mapping
 - Automated browser tests and production QA

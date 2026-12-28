@@ -5,6 +5,17 @@ import {
   sanitizeOrganizationSuggestion,
   type OrganizationSuggestion,
 } from './organize.js';
+import {
+  applySearchFilters,
+  bookmarkEmbeddingText,
+  cosineSimilarity,
+  localSemanticSearch,
+  type SemanticSearchResult,
+} from './search.js';
+
+const EMBEDDING_MODEL = 'gemini-embedding-001';
+const EMBEDDING_BATCH_SIZE = 16;
+const EMBEDDING_MATCH_THRESHOLD = 0.42;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -207,6 +218,126 @@ export async function semanticSearchWithAI(
     bookmarkIds: (parsed.bookmarkIds || []).filter((id) => validIds.has(id)),
     explanation: parsed.explanation || 'Matched semantically across titles, summaries, and tags.',
   };
+}
+
+async function embedTexts(
+  texts: string[],
+  taskType: 'RETRIEVAL_QUERY' | 'RETRIEVAL_DOCUMENT'
+): Promise<number[][]> {
+  const ai = getGeminiClient();
+  const vectors: number[][] = [];
+
+  for (let index = 0; index < texts.length; index += EMBEDDING_BATCH_SIZE) {
+    const batch = texts.slice(index, index + EMBEDDING_BATCH_SIZE);
+    const response = await ai.models.embedContent({
+      model: EMBEDDING_MODEL,
+      contents: batch,
+      config: {
+        taskType,
+        outputDimensionality: 768,
+      },
+    });
+    const embeddings = response.embeddings || [];
+    if (embeddings.length !== batch.length) {
+      throw new Error('Gemini returned an unexpected number of embeddings.');
+    }
+    for (const embedding of embeddings) {
+      if (!embedding.values || embedding.values.length === 0) {
+        throw new Error('Gemini returned an empty embedding.');
+      }
+      vectors.push(embedding.values);
+    }
+  }
+
+  return vectors;
+}
+
+export async function semanticSearchWithEmbeddings(
+  query: string,
+  bookmarks: Bookmark[]
+): Promise<{ bookmarkIds: string[]; explanation: string }> {
+  const searchable = bookmarks.slice(0, 80);
+  if (searchable.length === 0) {
+    return {
+      bookmarkIds: [],
+      explanation: 'Your library is empty, so there was nothing to search.',
+    };
+  }
+
+  const [queryVector] = await embedTexts([query], 'RETRIEVAL_QUERY');
+  const documentVectors = await embedTexts(
+    searchable.map((bookmark) => bookmarkEmbeddingText(bookmark)),
+    'RETRIEVAL_DOCUMENT'
+  );
+
+  const ranked = searchable
+    .map((bookmark, index) => ({
+      id: bookmark.id,
+      score: cosineSimilarity(queryVector, documentVectors[index] || []),
+    }))
+    .filter((item) => item.score >= EMBEDDING_MATCH_THRESHOLD)
+    .sort((a, b) => b.score - a.score);
+
+  return {
+    bookmarkIds: ranked.map((item) => item.id),
+    explanation:
+      ranked.length > 0
+        ? `Matched ${ranked.length} bookmark${ranked.length === 1 ? '' : 's'} with Gemini embeddings across titles, categories, tags, and summaries.`
+        : 'Gemini embeddings did not find a close match in this library.',
+  };
+}
+
+export async function runSemanticSearch(
+  query: string,
+  bookmarks: Bookmark[]
+): Promise<SemanticSearchResult> {
+  const local = localSemanticSearch(query, bookmarks);
+
+  if (!isGeminiConfigured()) {
+    return {
+      ...local,
+      warning:
+        'Gemini is not configured, so LinkSpace used local meaning-based search. Keyword search is still available.',
+    };
+  }
+
+  try {
+    const embedded = await semanticSearchWithEmbeddings(query, bookmarks);
+    const bookmarkIds = applySearchFilters(embedded.bookmarkIds, bookmarks, query);
+    if (bookmarkIds.length === 0 && local.bookmarkIds.length > 0) {
+      return {
+        ...local,
+        warning: 'Gemini embeddings found no close match, so local search results are shown.',
+      };
+    }
+    return {
+      bookmarkIds,
+      explanation: embedded.explanation,
+      source: 'embeddings',
+      warning: null,
+    };
+  } catch (embeddingError) {
+    try {
+      const ranked = await semanticSearchWithAI(query, bookmarks);
+      return {
+        bookmarkIds: applySearchFilters(ranked.bookmarkIds, bookmarks, query),
+        explanation: ranked.explanation,
+        source: 'ai',
+        warning:
+          embeddingError instanceof Error
+            ? `Embeddings were unavailable (${embeddingError.message}). Used Gemini ranking instead.`
+            : 'Embeddings were unavailable. Used Gemini ranking instead.',
+      };
+    } catch (rankError) {
+      return {
+        ...local,
+        warning:
+          rankError instanceof Error
+            ? `AI search unavailable (${rankError.message}). Showing local meaning-based matches.`
+            : 'AI search unavailable. Showing local meaning-based matches.',
+      };
+    }
+  }
 }
 
 export async function generateFolderRecommendationsWithAI(

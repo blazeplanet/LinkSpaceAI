@@ -105,6 +105,21 @@ describe('bookmark organization helpers', () => {
     assert.equal(suggestion.subcategory, 'Developer Tools');
   });
 
+  it('does not treat every https URL as a networking bookmark', () => {
+    const suggestion = heuristicOrganize({
+      url: 'https://example.com/hardware-notes',
+      title: 'Sample hardware notes',
+      description: 'Synthetic notes about CPUs and GPUs.',
+      folders,
+      existingCategories: ['Technology'],
+    });
+
+    assert.equal(suggestion.category, 'Technology');
+    assert.equal(suggestion.subcategory, 'Hardware');
+    assert.equal(suggestion.suggestedFolderId, null);
+    assert.equal(suggestion.suggestedNewFolderName, 'Hardware');
+  });
+
   it('classifies an accessibility page toward design', () => {
     const suggestion = heuristicOrganize({
       url: 'https://www.w3.org/WAI/standards-guidelines/wcag/',
@@ -116,7 +131,8 @@ describe('bookmark organization helpers', () => {
 
     assert.equal(suggestion.category, 'Design');
     assert.equal(suggestion.subcategory, 'Accessibility');
-    assert.equal(suggestion.suggestedFolderId, 'fld-design');
+    assert.equal(suggestion.suggestedFolderId, null);
+    assert.equal(suggestion.suggestedNewFolderName, 'Accessibility');
     assert.equal(suggestion.source, 'fallback');
   });
 

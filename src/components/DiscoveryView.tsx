@@ -16,6 +16,7 @@ import type {
   OrganizationProposal,
   SmartRecommendation,
 } from '../types/bookmark';
+import { folderPathLabel, nestedFolderOptionLabel } from '../lib/folderPath';
 
 interface DiscoveryViewProps {
   bookmarks: Bookmark[];
@@ -161,8 +162,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
   const bookmarkMap = new Map(bookmarks.map((b) => [b.id, b]));
   const pending = recommendations.filter((r) => r.status === 'pending');
   const pendingOrganization = organizationProposals.filter((item) => item.status === 'pending');
-  const folderName = (folderId: string | null) =>
-    folderId ? folders.find((folder) => folder.id === folderId)?.name || 'Unknown folder' : 'No folder';
+  const folderName = (folderId: string | null) => folderPathLabel(folders, folderId);
 
   return (
     <div className="space-y-8">
@@ -253,7 +253,13 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
                       {' → '}
                       {proposal.suggestedFolderId
                         ? folderName(proposal.suggestedFolderId)
-                        : proposal.suggestedNewFolderName || 'Keep current folder'}
+                        : proposal.suggestedNewFolderName
+                          ? `${proposal.suggestedCategory}${
+                              proposal.suggestedSubcategory
+                                ? ` / ${proposal.suggestedSubcategory}`
+                                : ` / ${proposal.suggestedNewFolderName}`
+                            }`
+                          : 'Keep current folder'}
                     </div>
                     <div>
                       <span className="font-medium text-slate-700 dark:text-slate-200">Tags: </span>
@@ -310,7 +316,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
           <button
             type="button"
             onClick={handleScanRecommendations}
-            disabled={scanningAi || !geminiConfigured}
+            disabled={scanningAi}
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-[#1769FF] text-white hover:bg-[#1458d6] disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             {scanningAi ? (
@@ -324,7 +330,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
 
         {!geminiConfigured && (
           <p className="mt-4 text-xs text-amber-600 dark:text-amber-400">
-            Folder reorganization scans need GEMINI_API_KEY on the server. Bookmark organization above still works with local rules.
+            Gemini is not configured, so folder scans use local organization rules. Suggestions still wait for your approval.
           </p>
         )}
 
@@ -350,7 +356,9 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
                     <span className="font-medium text-slate-700 dark:text-slate-200">
                       Target:
                     </span>{' '}
-                    {rec.suggestedFolderName} ({rec.suggestedCategory})
+                    {rec.suggestedCategory}
+                    {rec.suggestedSubcategory ? ` / ${rec.suggestedSubcategory}` : ''}
+                    {rec.suggestedFolderName ? ` · ${rec.suggestedFolderName}` : ''}
                   </div>
                   <ul className="mt-2 space-y-1 text-xs text-slate-500 dark:text-slate-400">
                     {rec.bookmarkIds.map((bid) => {
@@ -490,7 +498,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
             <option value="">Select source folder to merge...</option>
             {folders.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.name}
+                {nestedFolderOptionLabel(folders, f)}
               </option>
             ))}
           </select>
@@ -503,7 +511,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
             <option value="">Select destination folder...</option>
             {folders.map((f) => (
               <option key={f.id} value={f.id}>
-                {f.name}
+                {nestedFolderOptionLabel(folders, f)}
               </option>
             ))}
           </select>
